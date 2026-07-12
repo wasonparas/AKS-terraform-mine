@@ -1,0 +1,151 @@
+trigger:
+- main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+
+  terraformVersion: '1.8.5'
+  workingDirectory: 'terraform-aks'
+  environment: 'dev'
+  serviceConnection: 'Azure-Service-Connection'
+
+stages:
+
+#####################################################
+# Stage 1 - Terraform Init
+#####################################################
+
+- stage: Terraform_Init
+
+  displayName: Terraform Init
+
+  jobs:
+
+  - job: Init
+
+    steps:
+
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - task: TerraformTaskV4@4
+      displayName: Terraform Init
+      inputs:
+        provider: azurerm
+        command: init
+        workingDirectory: $(workingDirectory)
+        backendServiceArm: $(serviceConnection)
+        backendAzureRmResourceGroupName: tfstate-rg
+        backendAzureRmStorageAccountName: tfstate12345
+        backendAzureRmContainerName: tfstate
+        backendAzureRmKey: aks.tfstate
+
+#####################################################
+# Stage 2 - Validate
+#####################################################
+
+- stage: Terraform_Validate
+
+  dependsOn: Terraform_Init
+
+  jobs:
+
+  - job: Validate
+
+    steps:
+
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - task: TerraformTaskV4@4
+      displayName: Terraform Validate
+      inputs:
+        provider: azurerm
+        command: validate
+        workingDirectory: $(workingDirectory)
+
+#####################################################
+# Stage 3 - Plan
+#####################################################
+
+- stage: Terraform_Plan
+
+  dependsOn: Terraform_Validate
+
+  jobs:
+
+  - job: Plan
+
+    steps:
+
+    - checkout: self
+
+    - task: TerraformInstaller@1
+      inputs:
+        terraformVersion: $(terraformVersion)
+
+    - task: TerraformTaskV4@4
+      displayName: Terraform Plan
+
+      inputs:
+        provider: azurerm
+        command: plan
+        environmentServiceNameAzureRM: $(serviceConnection)
+        workingDirectory: $(workingDirectory)
+        commandOptions: >
+          -var-file=environments/$(environment).tfvars
+          -out=tfplan
+
+    - publish: $(workingDirectory)/tfplan
+      artifact: terraformPlan
+
+#####################################################
+# Stage 4 - Apply
+#####################################################
+
+- stage: Terraform_Apply
+
+  dependsOn: Terraform_Plan
+
+  condition: succeeded()
+
+  jobs:
+
+  - deployment: Apply
+
+    environment: AKS-Production
+
+    strategy:
+
+      runOnce:
+
+        deploy:
+
+          steps:
+
+          - download: current
+            artifact: terraformPlan
+
+          - checkout: self
+
+          - task: TerraformInstaller@1
+            inputs:
+              terraformVersion: $(terraformVersion)
+
+          - task: TerraformTaskV4@4
+            displayName: Terraform Apply
+
+            inputs:
+              provider: azurerm
+              command: apply
+              environmentServiceNameAzureRM: $(serviceConnection)
+              workingDirectory: $(workingDirectory)
+              commandOptions: tfplan
